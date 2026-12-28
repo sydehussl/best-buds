@@ -7,7 +7,7 @@ import db
 import schema
 
 
-def test_migrate_keeps_existing_data_and_can_rerun(tmp_path, monkeypatch):
+def test_migrate_upgrades_the_placeholder_database_and_can_rerun(tmp_path, monkeypatch):
     """The Pi already has a database from the placeholder app, with only app_starts in it."""
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     old = db.connect()
@@ -15,10 +15,11 @@ def test_migrate_keeps_existing_data_and_can_rerun(tmp_path, monkeypatch):
     old.execute("INSERT INTO app_starts VALUES ('2026-12-28', 'old')")
     old.commit()
 
-    assert db.record_start("new") == 2
-    assert db.record_start("new") == 3
-    assert old.execute("PRAGMA user_version").fetchone()[0] == len(schema.MIGRATIONS)
+    db.migrate(old)
     db.add_plant(old, "Fern", 7)
+    db.migrate(old)
+    assert old.execute("PRAGMA user_version").fetchone()[0] == len(schema.MIGRATIONS)
+    assert [plant["nickname"] for plant in db.get_plants(old)] == ["Fern"]
     old.close()
 
 
@@ -67,3 +68,14 @@ def test_bad_rows_are_refused(conn):
         db.log_event(conn, plant + 1, "water")
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("INSERT INTO events (occurred_at, plant_id, action) VALUES ('5/1/2026', ?, 'water')", (plant,))
+
+
+def test_edit_and_archive_plant(conn):
+    plant = db.add_plant(conn, "Fern", 7, genus="Nephrolepis")
+    db.update_plant(conn, plant, " Fernie ", 9, genus=None, light_dli=4.5)
+    row = db.get_plants(conn)[0]
+    assert (row["nickname"], row["water_every_days"], row["genus"], row["light_dli"]) == ("Fernie", 9, None, 4.5)
+    db.set_archived(conn, plant, True)
+    assert db.get_plants(conn)[0]["archived_on"]
+    db.set_archived(conn, plant, False)
+    assert db.get_plants(conn)[0]["archived_on"] is None

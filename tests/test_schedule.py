@@ -4,7 +4,7 @@ from itertools import accumulate
 import pytest
 
 import db
-from schedule import Estimate, daily_queue, estimate_interval
+from schedule import Estimate, daily_queue, estimate_interval, plant_statuses
 
 START = date(2026, 1, 1)
 
@@ -30,8 +30,13 @@ def test_estimate(watered, base, expected):
     assert estimate_interval(watered, base) == expected
 
 
+def queue(conn, day):
+    today = START + timedelta(days=day)
+    return daily_queue(plant_statuses(conn, today), today)
+
+
 def names(conn, day):
-    return [item.nickname for item in daily_queue(conn, START + timedelta(days=day))]
+    return [item.nickname for item in queue(conn, day)]
 
 
 def test_plant_enters_window_and_stays_until_watered(conn):
@@ -39,7 +44,7 @@ def test_plant_enters_window_and_stays_until_watered(conn):
     db.log_event(conn, fern, "water", START)
     assert names(conn, 0) == names(conn, 5) == []
     assert names(conn, 6) == names(conn, 40) == ["Fern"]
-    assert [daily_queue(conn, START + timedelta(days=d))[0].overdue for d in (10, 11)] == [False, True]
+    assert [queue(conn, d)[0].overdue for d in (10, 11)] == [False, True]
 
     db.log_event(conn, fern, "water", START + timedelta(days=9))
     assert names(conn, 9) == names(conn, 14) == []

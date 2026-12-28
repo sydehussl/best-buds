@@ -1,0 +1,45 @@
+:root {
+  --bs-body-bg: #f4f6ef;
+  --bs-body-color: #1f2d22;
+  --leaf: #2f6b3f;
+  --line: #d5dccb;
+  --muted: #55645a;
+}
+body { font-family: system-ui, sans-serif; }
+.container { max-width: 44rem; }
+h1 { font-size: 1.5rem; margin: 0; }
+h2 { font-size: 1.25rem; margin: 0; }
+h3 { font-size: 1.05rem; margin: 0; }
+header { display: flex; justify-content: space-between; align-items: center; padding: .75rem 0; }
+header .btn-link, .archive { color: var(--muted); }
+footer { padding: 2rem 0 1rem; color: var(--muted); font-size: .8rem; }
+.tab-content { padding-top: 1.25rem; }
+.nav-underline { --bs-nav-link-color: var(--muted); --bs-nav-underline-link-active-color: var(--leaf); }
+.btn { min-height: 44px; }
+.btn-primary {
+  --bs-btn-bg: var(--leaf); --bs-btn-border-color: var(--leaf);
+  --bs-btn-hover-bg: #255633; --bs-btn-hover-border-color: #255633;
+  --bs-btn-active-bg: #1d4528; --bs-btn-active-border-color: #1d4528;
+}
+.btn-outline-secondary { --bs-btn-color: var(--bs-body-color); --bs-btn-border-color: #8a9a86; }
+.form-check-input:checked, input[type=radio]:checked { background-color: var(--leaf); border-color: var(--leaf); }
+.muted { color: var(--muted); }
+.help { font-size: .875rem; }
+.botanical { color: var(--muted); }
+.heading { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+.rows { list-style: none; margin: .75rem 0 0; padding: 0; background: #fff; border: 1px solid var(--line); border-radius: 12px; }
+.rows:empty { display: none; }
+.rows > li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .75rem; padding: 1rem; }
+.rows > li + li { border-top: 1px solid var(--line); }
+.rows > li > :first-child { flex: 1 1 15rem; min-width: 0; overflow-wrap: anywhere; }
+.compact > li { flex-wrap: nowrap; padding: .5rem 1rem; min-height: 44px; }
+.compact > li > :first-child { flex-basis: auto; }
+.actions { display: flex; gap: .5rem; }
+.overdue { margin-left: .25rem; padding: .1rem .5rem; border-radius: 1rem; background: #fbe3dc; color: #8c2a12; font-size: .8rem; }
+section { margin-top: 2rem; }
+.empty { padding: 2rem 0; }
+.modal-footer .archive { margin-right: auto; }
+@media (max-width: 575px) {
+  .actions { width: 100%; }
+  .actions .btn { flex: 1; }
+}

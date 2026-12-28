@@ -20,12 +20,14 @@ class Estimate:
 
 
 @dataclass(frozen=True)
-class QueueItem:
+class PlantStatus:
     plant_id: int
     nickname: str
     estimate: Estimate
     last_watered: date | None
     days_since: int | None
+    check_on: date  # First day it belongs in the queue.
+    skipped_today: bool
 
     @property
     def overdue(self) -> bool:
@@ -53,12 +55,8 @@ def next_check(last_watered: date, estimate: Estimate) -> date:
     return last_watered + timedelta(days=max(1, estimate.days - estimate.spread))
 
 
-def daily_queue(conn: sqlite3.Connection, today: date) -> list[QueueItem]:
-    """Plants to check today, most overdue first.
-
-    A plant stays in the queue until it is watered. A skip hides it for that day only.
-    A plant that has never been watered is always in the queue.
-    """
+def plant_statuses(conn: sqlite3.Connection, today: date) -> list[PlantStatus]:
+    """Where every plant that is not archived stands today."""
     watered: dict[int, list[date]] = {}
     skipped_today = set()
     for plant_id, action, day in conn.execute(
@@ -71,21 +69,36 @@ def daily_queue(conn: sqlite3.Connection, today: date) -> list[QueueItem]:
         elif day == today.isoformat():
             skipped_today.add(plant_id)
 
-    queue = []
+    statuses = []
     for plant_id, nickname, base_days in conn.execute(
         "SELECT id, nickname, water_every_days FROM plants WHERE archived_on IS NULL"
     ):
-        if plant_id in skipped_today:
-            continue
         history = watered.get(plant_id, [])
         estimate = estimate_interval(history, base_days)
         last = max(history, default=None)
-        if last is None or today >= next_check(last, estimate):
-            since = (today - last).days if last else None
-            queue.append(QueueItem(plant_id, nickname, estimate, last, since))
+        statuses.append(
+            PlantStatus(
+                plant_id=plant_id,
+                nickname=nickname,
+                estimate=estimate,
+                last_watered=last,
+                days_since=(today - last).days if last else None,
+                check_on=next_check(last, estimate) if last else today,
+                skipped_today=plant_id in skipped_today,
+            )
+        )
+    return statuses
 
-    def urgency(item: QueueItem):
+
+def daily_queue(statuses: list[PlantStatus], today: date) -> list[PlantStatus]:
+    """Plants to check today, most overdue first.
+
+    A plant stays in the queue until it is watered. A skip hides it for that day only.
+    A plant that has never been watered is always in the queue.
+    """
+
+    def urgency(item: PlantStatus):
         ratio = math.inf if item.days_since is None else item.days_since / item.estimate.days
         return -ratio, item.nickname.lower()
 
-    return sorted(queue, key=urgency)
+    return sorted((s for s in statuses if s.check_on <= today and not s.skipped_today), key=urgency)

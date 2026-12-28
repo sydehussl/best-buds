@@ -27,7 +27,7 @@ jobs:
       - name: Test
         run: |
           docker run --rm --user 0 -v "$PWD:/repo:ro" -w /repo "$IMAGE:latest" \
-            sh -c "pip install -q pytest && python -m pytest -p no:cacheprovider"
+            sh -c "pip install -q -r requirements-dev.txt && python -m pytest -p no:cacheprovider"
 
       - name: Start the app and wait until it is healthy
         run: |

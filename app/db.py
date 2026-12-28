@@ -2,8 +2,7 @@
 
 import os
 import sqlite3
-from contextlib import closing
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from pathlib import Path
 
 from schema import MIGRATIONS
@@ -33,34 +32,47 @@ def migrate(conn: sqlite3.Connection) -> None:
             raise
 
 
-def record_start(version: str) -> int:
-    """Log that the app started and return how many starts the database holds.
+PLANT_DETAILS = {"genus", "species", "subspecies", "fertilize_every_days", "light_dli", "notes"}
 
-    A count that keeps rising across updates shows the data outlives the container.
-    """
-    with closing(connect()) as conn, conn:
-        migrate(conn)
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS app_starts (started_at TEXT NOT NULL, version TEXT NOT NULL)"
-        )
-        conn.execute(
-            "INSERT INTO app_starts VALUES (?, ?)",
-            (datetime.now(timezone.utc).isoformat(timespec="seconds"), version),
-        )
-        return conn.execute("SELECT count(*) FROM app_starts").fetchone()[0]
+
+def _plant_row(nickname: str, water_every_days: int, details: dict) -> dict:
+    if unknown := details.keys() - PLANT_DETAILS:
+        raise ValueError(f"Unknown plant details: {', '.join(sorted(unknown))}")
+    return {"nickname": nickname.strip(), "water_every_days": water_every_days, **details}
 
 
 def add_plant(conn: sqlite3.Connection, nickname: str, water_every_days: int, **details) -> int:
-    """Add a plant and return its id. `details` are other columns of the plants table."""
-    allowed = {"genus", "species", "subspecies", "fertilize_every_days", "light_dli", "notes"}
-    if unknown := details.keys() - allowed:
-        raise ValueError(f"Unknown plant details: {', '.join(sorted(unknown))}")
-    row = {"nickname": nickname.strip(), "water_every_days": water_every_days, **details}
+    """Add a plant and return its id. `details` are the columns in PLANT_DETAILS."""
+    row = _plant_row(nickname, water_every_days, details)
     with conn:
         return conn.execute(
             f"INSERT INTO plants ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
             list(row.values()),
         ).lastrowid
+
+
+def update_plant(conn: sqlite3.Connection, plant_id: int, nickname: str, water_every_days: int, **details) -> None:
+    row = _plant_row(nickname, water_every_days, details)
+    with conn:
+        conn.execute(
+            f"UPDATE plants SET {', '.join(f'{column} = ?' for column in row)} WHERE id = ?",
+            [*row.values(), plant_id],
+        )
+
+
+def set_archived(conn: sqlite3.Connection, plant_id: int, archived: bool) -> None:
+    """Hide a plant without losing its history, or bring it back."""
+    with conn:
+        conn.execute(
+            "UPDATE plants SET archived_on = ? WHERE id = ?",
+            (date.today().isoformat() if archived else None, plant_id),
+        )
+
+
+def get_plants(conn: sqlite3.Connection) -> list[dict]:
+    cursor = conn.execute("SELECT * FROM plants ORDER BY nickname COLLATE NOCASE")
+    columns = [column[0] for column in cursor.description]
+    return [dict(zip(columns, row)) for row in cursor]
 
 
 def log_event(

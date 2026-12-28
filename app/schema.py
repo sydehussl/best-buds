@@ -43,4 +43,17 @@ MIGRATIONS = [
     WHERE action <> 'undo'
       AND id NOT IN (SELECT undoes_event_id FROM events WHERE undoes_event_id IS NOT NULL);
     """,
+    """
+    -- Left over from the placeholder page.
+    DROP TABLE IF EXISTS app_starts;
+
+    CREATE TABLE login (
+        id            INTEGER PRIMARY KEY CHECK (id = 1),
+        password_hash TEXT NOT NULL
+    );
+    CREATE TABLE login_sessions (
+        token_hash TEXT PRIMARY KEY,
+        expires_at REAL NOT NULL
+    );
+    """,
 ]
