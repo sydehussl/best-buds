@@ -1,0 +1,69 @@
+import sqlite3
+from datetime import date, datetime
+
+import pytest
+
+import db
+import schema
+
+
+def test_migrate_keeps_existing_data_and_can_rerun(tmp_path, monkeypatch):
+    """The Pi already has a database from the placeholder app, with only app_starts in it."""
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    old = db.connect()
+    old.execute("CREATE TABLE app_starts (started_at TEXT NOT NULL, version TEXT NOT NULL)")
+    old.execute("INSERT INTO app_starts VALUES ('2026-12-28', 'old')")
+    old.commit()
+
+    assert db.record_start("new") == 2
+    assert db.record_start("new") == 3
+    assert old.execute("PRAGMA user_version").fetchone()[0] == len(schema.MIGRATIONS)
+    db.add_plant(old, "Fern", 7)
+    old.close()
+
+
+def test_failed_migration_changes_nothing(conn, monkeypatch):
+    broken = "CREATE TABLE extra (x); CREATE TABLE plants (x)"
+    monkeypatch.setattr(db, "MIGRATIONS", [*schema.MIGRATIONS, broken])
+    with pytest.raises(sqlite3.OperationalError):
+        db.migrate(conn)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(schema.MIGRATIONS)
+    assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'extra'").fetchone()
+
+
+def test_events_are_append_only(conn):
+    plant = db.add_plant(conn, "Fern", 7)
+    event = db.log_event(conn, plant, "water")
+    for sql in ("DELETE FROM events", "UPDATE events SET note = 'x'"):
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute(sql)
+    db.undo_event(conn, event)
+    assert conn.execute("SELECT count(*) FROM events").fetchone()[0] == 2
+    assert conn.execute("SELECT count(*) FROM active_events").fetchone()[0] == 0
+    with pytest.raises(ValueError):
+        db.undo_event(conn, event)
+
+
+def test_event_times(conn):
+    plant = db.add_plant(conn, "Fern", 7)
+    db.log_event(conn, plant, "water", date(2026, 5, 1))
+    db.log_event(conn, plant, "water", datetime(2026, 5, 9, 23, 30))
+    rows = conn.execute("SELECT occurred_at, occurred_on FROM active_events ORDER BY id").fetchall()
+    assert rows[0] == ("2026-05-01", "2026-05-01")
+    assert rows[1][0].startswith("2026-05-09T23:30:00") and rows[1][1] == "2026-05-09"
+
+
+def test_bad_rows_are_refused(conn):
+    plant = db.add_plant(conn, "Fern", 7)
+    with pytest.raises(sqlite3.IntegrityError):
+        db.add_plant(conn, "fern", 7)  # same nickname, different case
+    with pytest.raises(sqlite3.IntegrityError):
+        db.add_plant(conn, "Cactus", 0)
+    with pytest.raises(ValueError):
+        db.add_plant(conn, "Cactus", 20, colour="green")
+    with pytest.raises(sqlite3.IntegrityError):
+        db.log_event(conn, plant, "sing")
+    with pytest.raises(sqlite3.IntegrityError):
+        db.log_event(conn, plant + 1, "water")
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("INSERT INTO events (occurred_at, plant_id, action) VALUES ('5/1/2026', ?, 'water')", (plant,))
