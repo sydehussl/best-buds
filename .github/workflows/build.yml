@@ -1,0 +1,43 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: build-${{ github.ref }}
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    # Same CPU type as the Pi, so the image is tested on what it will run on.
+    runs-on: ubuntu-24.04-arm
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build image
+        run: docker build --build-arg APP_VERSION=${{ github.sha }} -t "$IMAGE:latest" -t "$IMAGE:${{ github.sha }}" .
+
+      - name: Test
+        run: |
+          docker run --rm --user 0 -v "$PWD:/repo:ro" -w /repo "$IMAGE:latest" \
+            sh -c "pip install -q pytest && python -m pytest -p no:cacheprovider"
+
+      - name: Start the app and wait until it is healthy
+        run: |
+          mkdir -p data backups && chmod 777 data backups
+          docker compose up -d --wait --wait-timeout 120 || { docker compose logs; exit 1; }
+          docker compose exec -T app python backup.py
+
+      - name: Publish image
+        if: github.event_name == 'push'
+        run: |
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$IMAGE:${{ github.sha }}"
+          docker push "$IMAGE:latest"

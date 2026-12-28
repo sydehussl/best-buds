@@ -1,0 +1,17 @@
+services:
+  app:
+    image: ${IMAGE:-ghcr.io/sydehussl/best-buds:latest}
+    user: "${PUID:-1000}:${PGID:-1000}"
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      TZ: ${TZ:-UTC}
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
+    volumes:
+      - ${DATA_DIR:-./data}:/data
+      - ${BACKUP_DIR:-./backups}:/backups
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"
