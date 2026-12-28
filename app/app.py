@@ -4,6 +4,7 @@ import os
 import sqlite3
 from contextlib import closing
 from datetime import date, datetime
+from itertools import groupby
 from pathlib import Path
 
 from shiny import App, Inputs, Outputs, Session, reactive, render, req, ui
@@ -72,11 +73,14 @@ def last_watered(status: PlantStatus) -> str:
     return f"Watered {days(status.days_since)} ago"
 
 
-def usual_interval(status: PlantStatus) -> str:
-    estimate = status.estimate
-    source = "Usually" if estimate.from_history else "Planned"
-    first = max(1, estimate.days - estimate.spread)
-    return f"{source} every {days(estimate.days)}, give or take ({first} to {estimate.days + estimate.spread})"
+def projected(status: PlantStatus, today: date):
+    """The projected watering date, with the plausible window around it."""
+    if status.last_watered is None:
+        return None
+    verb = "Was due" if status.due_on < today else "Water"
+    when = "today" if status.due_on == today else f"around {short_date(status.due_on)}"
+    window = f"{status.check_on:%b} {status.check_on.day} to {status.latest_on:%b} {status.latest_on.day}"
+    return ui.div(ui.tags.strong(f"{verb} {when}"), ui.span(f" ({window})", class_="muted"), class_="projected")
 
 
 app_ui = ui.page_fixed(
@@ -84,6 +88,7 @@ app_ui = ui.page_fixed(
         ui.tags.meta(name="viewport", content="width=device-width, initial-scale=1"),
         ui.tags.link(rel="icon", href=ICON),
         ui.include_css(Path(__file__).parent / "style.css"),
+        ui.include_js(Path(__file__).parent / "swipe.js"),
         ui.tags.script(
             """
             document.addEventListener("click", (event) => {
@@ -119,14 +124,23 @@ def server(input: Inputs, output: Outputs, session: Session):
     editing: reactive.value[int | None] = reactive.value(None)
     logging: reactive.value[int | None] = reactive.value(None)
 
-    # Catches midnight passing and changes made on another device.
-    @reactive.poll(lambda: (date.today(), _revision), 5)
+    # The round of cards opened by "Start watering": plant ids in order, or None when closed.
+    cards: reactive.value[list[int] | None] = reactive.value(None)
+    set_aside: reactive.value[frozenset[int]] = reactive.value(frozenset())  # Handled with Other.
+    last_swipe: reactive.value[tuple[int, int, str] | None] = reactive.value(None)  # Event, plant, action.
+    own_changes = 0
+
+    # Catches midnight passing and changes made on another device. This device's own
+    # changes are left out, because redrawing for them late would interrupt a swipe.
+    @reactive.poll(lambda: (date.today(), _revision - own_changes), 5)
     def clock():
         return date.today()
 
     def refresh():
         global _revision
+        nonlocal own_changes
         _revision += 1
+        own_changes += 1
         changed.set(changed() + 1)
 
     @reactive.calc
@@ -151,6 +165,8 @@ def server(input: Inputs, output: Outputs, session: Session):
     def today_view():
         active = statuses()
         queue = daily_queue(active, today())
+        if cards() is not None:
+            return card_view(queue)
         if not active:
             return ui.div(
                 ui.h2("Add your first plant"),
@@ -160,11 +176,84 @@ def server(input: Inputs, output: Outputs, session: Session):
             )
         count = f"{len(queue)} plant{'' if len(queue) == 1 else 's'} to check" if queue else "Nothing to check today"
         return ui.TagList(
-            ui.h2(count),
-            ui.p(long_date(today()), class_="muted"),
-            ui.tags.ul([queue_row(status) for status in queue], class_="rows"),
+            ui.div(
+                ui.div(ui.h2(count), ui.div(long_date(today()), class_="muted")),
+                button("Start watering", "start", kind="primary") if queue else None,
+                class_="heading",
+            ),
+            by_location(queue, queue_row),
             logged_today(),
             coming_up([s for s in active if s not in queue]),
+        )
+
+    def by_location(statuses_in_order: list[PlantStatus], row):
+        groups = [(place, list(group)) for place, group in groupby(statuses_in_order, key=lambda s: s.location)]
+        if [place for place, _ in groups] == [None]:
+            return ui.tags.ul([row(status) for status in statuses_in_order], class_="rows")
+        return ui.TagList(
+            [
+                ui.tags.section(
+                    ui.h3(place or "No location", class_="place"),
+                    ui.tags.ul([row(status) for status in group], class_="rows"),
+                )
+                for place, group in groups
+            ]
+        )
+
+    def card_view(queue: list[PlantStatus]):
+        due = {status.plant_id: status for status in queue}
+        left = [due[id] for id in cards() if id in due and id not in set_aside()]
+        total = len(cards())
+        top = ui.div(
+            ui.span(f"{total - len(left) + 1} of {total}" if left else "", class_="muted"),
+            button("Stop", "stop") if left else None,
+            class_="heading",
+        )
+        return ui.div(top, card(left) if left else all_done(), last_done(), class_="deck")
+
+    def card(left: list[PlantStatus]):
+        status = left[0]
+        name = status.nickname
+        plant = plants()[status.plant_id]
+        here = sum(s.location == status.location for s in left)
+        following = f"Next: {left[1].nickname}" if len(left) > 1 else "Last one"
+        return ui.TagList(
+            ui.div(
+                ui.span("Water", class_="hint hint-right", aria_hidden="true"),
+                ui.span("Other", class_="hint hint-left", aria_hidden="true"),
+                ui.div(f"{status.location or 'No location'} · {here} left here", class_="place"),
+                ui.h2(name, " ", ui.span("Overdue", class_="overdue") if status.overdue else None),
+                botanical_name(plant),
+                ui.div(last_watered(status)),
+                projected(status, today()),
+                ui.p(plant["notes"], class_="muted") if plant["notes"] else None,
+                class_="swipe",
+                data_plant_id=status.plant_id,
+            ),
+            ui.div(
+                button("Other", "log", status.plant_id, about=name),
+                button("Skip", "skip", status.plant_id, about=name),
+                button("Water", "water", status.plant_id, "primary", name),
+                class_="actions",
+            ),
+            ui.p("Swipe right to water, left for other. ", following, class_="muted help"),
+        )
+
+    def all_done():
+        return ui.div(
+            ui.h2("All done"),
+            ui.p("You've been through every plant in today's queue."),
+            button("Back to today", "stop", kind="primary"),
+            class_="empty",
+        )
+
+    def last_done():
+        if last_swipe() is None:
+            return None
+        event_id, plant_id, action = last_swipe()
+        text = f"{plants()[plant_id]['nickname']} · {DONE[action]}"
+        return ui.tags.ul(
+            ui.tags.li(ui.span(text), button("Undo", "undo", event_id, about=text)), class_="rows compact"
         )
 
     def queue_row(status: PlantStatus):
@@ -175,7 +264,7 @@ def server(input: Inputs, output: Outputs, session: Session):
                 ui.h3(name, " ", badge),
                 botanical_name(plants()[status.plant_id]),
                 ui.div(last_watered(status)),
-                ui.div(usual_interval(status), class_="muted"),
+                projected(status, today()),
             ),
             ui.div(
                 button("Water", "water", status.plant_id, "primary", name),
@@ -211,31 +300,33 @@ def server(input: Inputs, output: Outputs, session: Session):
         )
 
     def coming_up(waiting: list[PlantStatus]):
-        later = sorted((s for s in waiting if s.check_on > today()), key=lambda s: (s.check_on, s.nickname.lower()))
+        later = sorted((s for s in waiting if s.check_on > today()), key=lambda s: (s.due_on, s.nickname.lower()))
         if not later:
             return None
         return ui.tags.section(
             ui.h2("Coming up"),
             ui.tags.ul(
                 [
-                    ui.tags.li(ui.tags.strong(s.nickname), ui.span(short_date(s.check_on), class_="muted"))
+                    ui.tags.li(ui.tags.strong(s.nickname), projected(s, today()))
                     for s in later[:5]
                 ],
-                class_="rows compact",
+                class_="rows compact upcoming",
             ),
         )
 
     @render.ui
     def plants_view():
         archived = [plant for plant in plants().values() if plant["archived_on"]]
-        active = sorted(statuses(), key=lambda s: s.nickname.lower())
+        active = sorted(
+            statuses(), key=lambda s: (s.location is None, (s.location or "").lower(), s.nickname.lower())
+        )
         return ui.TagList(
             ui.div(
                 ui.h2(f"{len(active)} plant{'' if len(active) == 1 else 's'}"),
                 button("Add a plant", "add", kind="primary"),
                 class_="heading",
             ),
-            ui.tags.ul([plant_row(status) for status in active], class_="rows"),
+            by_location(active, plant_row),
             ui.tags.section(
                 ui.h2("Archived"),
                 ui.tags.ul(
@@ -260,7 +351,7 @@ def server(input: Inputs, output: Outputs, session: Session):
                 ui.h3(name),
                 botanical_name(plants()[status.plant_id]),
                 ui.div(last_watered(status)),
-                ui.div(usual_interval(status), class_="muted"),
+                projected(status, today()),
             ),
             ui.div(
                 button("Log care", "log", status.plant_id, about=name),
@@ -275,18 +366,28 @@ def server(input: Inputs, output: Outputs, session: Session):
         name, target = input.clicked()["name"], input.clicked()["target"]
         if name == "add":
             show_plant_form(None)
+        elif name == "start":
+            queue = daily_queue(plant_statuses(conn, date.today()), date.today())
+            cards.set([status.plant_id for status in queue])
+            set_aside.set(frozenset())
+            last_swipe.set(None)
+        elif name == "stop":
+            cards.set(None)
         elif name == "undo":
             try:
                 db.undo_event(conn, target)
             except ValueError:
                 pass  # Already undone, for example on another device.
+            if last_swipe() and last_swipe()[0] == target:
+                set_aside.set(set_aside() - {last_swipe()[1]})
+                last_swipe.set(None)
             refresh()
         elif target not in plants():
             return
         elif name in ("water", "skip"):
             # A double tap arrives after the plant has already left the queue.
             if any(s.plant_id == target for s in daily_queue(plant_statuses(conn, date.today()), date.today())):
-                db.log_event(conn, target, name)
+                last_swipe.set((db.log_event(conn, target, name), target, name))
             refresh()
         elif name == "log":
             show_log_form(target)
@@ -323,7 +424,10 @@ def server(input: Inputs, output: Outputs, session: Session):
             return
         logging.set(None)  # So a double tap saves once.
         moment = datetime.now() if when == date.today() else when
-        db.log_event(conn, plant_id, input.log_action(), moment, note or None)
+        event_id = db.log_event(conn, plant_id, input.log_action(), moment, note or None)
+        if cards() is not None:
+            set_aside.set(set_aside() | {plant_id})
+            last_swipe.set((event_id, plant_id, input.log_action()))
         ui.modal_remove()
         refresh()
 
@@ -344,6 +448,14 @@ def server(input: Inputs, output: Outputs, session: Session):
                     "plant_water", "Water about every (days)", number("water_every_days") or 7, min=1, step=1, width="100%"
                 ),
                 ui.p("Used until there are 3 gaps between waterings to learn from.", class_="muted help"),
+                ui.input_selectize(
+                    "plant_location",
+                    "Location (pick one, or type a new one)",
+                    ["", *db.get_locations(conn)],
+                    selected=value("location"),
+                    options={"create": True, "placeholder": "Kitchen, bedroom..."},
+                    width="100%",
+                ),
                 ui.layout_columns(
                     ui.input_text("plant_genus", "Genus", value("genus")),
                     ui.input_text("plant_species", "Species", value("species")),
@@ -392,6 +504,7 @@ def server(input: Inputs, output: Outputs, session: Session):
             "subspecies": input.plant_subspecies().strip() or None,
             "fertilize_every_days": int(fertilize) if fertilize else None,
             "light_dli": light,
+            "location": db.match_location(conn, input.plant_location() or ""),
             "notes": input.plant_notes().strip() or None,
         }
         try:

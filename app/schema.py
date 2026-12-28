@@ -56,4 +56,5 @@ MIGRATIONS = [
         expires_at REAL NOT NULL
     );
     """,
+    "ALTER TABLE plants ADD COLUMN location TEXT COLLATE NOCASE",
 ]

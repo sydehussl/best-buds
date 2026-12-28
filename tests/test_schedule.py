@@ -74,3 +74,25 @@ def test_order_and_archived_plants(conn):
     db.add_plant(conn, "New", 7)
     conn.execute("UPDATE plants SET archived_on = '2026-01-02' WHERE nickname = 'Gone'")
     assert names(conn, 10) == ["New", "Late", "On time"]
+
+
+def test_queue_groups_by_location_with_the_most_overdue_place_first(conn):
+    for nickname, base, location in (
+        ("A", 10, "Kitchen"),
+        ("B", 8, "Bedroom"),
+        ("C", 3, "Kitchen"),
+        ("D", 9, None),
+        ("E", 5, "Bedroom"),
+    ):
+        db.log_event(conn, db.add_plant(conn, nickname, base, location=location), "water", START)
+    assert names(conn, 10) == ["C", "A", "E", "B", "D"]
+
+
+def test_projected_date_and_window(conn):
+    db.log_event(conn, db.add_plant(conn, "Fern", 8), "water", START)
+    status = plant_statuses(conn, START)[0]
+    assert (status.check_on, status.due_on, status.latest_on) == (
+        date(2026, 1, 7),
+        date(2026, 1, 9),
+        date(2026, 1, 11),
+    )

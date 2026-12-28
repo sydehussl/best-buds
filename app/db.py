@@ -32,7 +32,7 @@ def migrate(conn: sqlite3.Connection) -> None:
             raise
 
 
-PLANT_DETAILS = {"genus", "species", "subspecies", "fertilize_every_days", "light_dli", "notes"}
+PLANT_DETAILS = {"genus", "species", "subspecies", "fertilize_every_days", "light_dli", "location", "notes"}
 
 
 def _plant_row(nickname: str, water_every_days: int, details: dict) -> dict:
@@ -67,6 +67,22 @@ def set_archived(conn: sqlite3.Connection, plant_id: int, archived: bool) -> Non
             "UPDATE plants SET archived_on = ? WHERE id = ?",
             (date.today().isoformat() if archived else None, plant_id),
         )
+
+
+def get_locations(conn: sqlite3.Connection) -> list[str]:
+    """Every location in use. Together these are the levels of the location factor."""
+    return [
+        row[0]
+        for row in conn.execute(
+            "SELECT location FROM plants WHERE location IS NOT NULL GROUP BY location ORDER BY location"
+        )
+    ]
+
+
+def match_location(conn: sqlite3.Connection, name: str) -> str | None:
+    """Tidy a typed location, reusing the existing spelling so "kitchen" and "Kitchen" stay one place."""
+    name = " ".join(name.split())
+    return next((known for known in get_locations(conn) if known.lower() == name.lower()), name) or None
 
 
 def get_plants(conn: sqlite3.Connection) -> list[dict]:

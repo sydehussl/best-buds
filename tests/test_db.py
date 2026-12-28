@@ -79,3 +79,12 @@ def test_edit_and_archive_plant(conn):
     assert db.get_plants(conn)[0]["archived_on"]
     db.set_archived(conn, plant, False)
     assert db.get_plants(conn)[0]["archived_on"] is None
+
+
+def test_locations_keep_one_spelling(conn):
+    db.add_plant(conn, "Fern", 7, location="Living room")
+    db.add_plant(conn, "Cactus", 20)
+    assert db.match_location(conn, " living  ROOM ") == "Living room"
+    assert db.match_location(conn, "Bedroom") == "Bedroom"
+    assert db.match_location(conn, "  ") is None
+    assert db.get_locations(conn) == ["Living room"]

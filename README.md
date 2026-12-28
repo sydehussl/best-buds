@@ -7,7 +7,9 @@ each day which plants may need water. It is a Shiny app that runs on a Raspberry
 
 - **Estimate:** the median of a plant's last 10 gaps between waterings. Until it has 3, the app uses the watering frequency you entered.
 - **Window:** the estimate, plus or minus how much those gaps vary. Until there are 3, it is plus or minus 25%.
+- **Projected date:** the last watering plus the estimate.
 - **Queue:** a plant appears when its window opens and stays until you water it. Skip hides it until tomorrow.
+- **Start watering:** goes through the queue one card at a time, grouped by location. Swipe right to water or left for other.
 
 Everything you log is kept as an event and never edited. Undo adds a new event that cancels the old one.
 
