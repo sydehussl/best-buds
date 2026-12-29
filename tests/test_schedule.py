@@ -68,12 +68,12 @@ def test_daily_plant_leaves_the_queue_once_watered(conn):
     assert names(conn, 1) == ["Thirsty"]
 
 
-def test_order_and_archived_plants(conn):
+def test_archived_plants_leave_the_queue(conn):
     for nickname, base in (("On time", 10), ("Late", 5), ("Gone", 5)):
         db.log_event(conn, db.add_plant(conn, nickname, base), "water", START)
     db.add_plant(conn, "New", 7)
     conn.execute("UPDATE plants SET archived_on = '2026-01-02' WHERE nickname = 'Gone'")
-    assert names(conn, 10) == ["New", "Late", "On time"]
+    assert names(conn, 10) == ["Late", "New", "On time"]
 
 
 def test_queue_groups_by_location_with_the_most_overdue_place_first(conn):
@@ -85,7 +85,7 @@ def test_queue_groups_by_location_with_the_most_overdue_place_first(conn):
         ("E", 5, "Bedroom"),
     ):
         db.log_event(conn, db.add_plant(conn, nickname, base, location=location), "water", START)
-    assert names(conn, 10) == ["C", "A", "E", "B", "D"]
+    assert names(conn, 10) == ["A", "C", "B", "E", "D"]
 
 
 def test_projected_date_and_window(conn):
@@ -96,3 +96,17 @@ def test_projected_date_and_window(conn):
         date(2026, 1, 9),
         date(2026, 1, 11),
     )
+
+
+def test_plants_in_a_place_sort_by_botanical_name(conn):
+    for nickname, genus, species, subspecies in (
+        ("No name", None, None, None),
+        ("Thai", "Monstera", "deliciosa", "'Thai Constellation'"),
+        ("Plain", "Monstera", "deliciosa", None),
+        ("Mint", "monstera", "Deliciosa", "'Mint'"),
+        ("Swiss", "Monstera", "adansonii", None),
+        ("Aloe", "Aloe", None, None),
+        ("Vera", "Aloe", "vera", None),
+    ):
+        db.add_plant(conn, nickname, 7, genus=genus, species=species, subspecies=subspecies)
+    assert names(conn, 0) == ["Vera", "Aloe", "Swiss", "Mint", "Thai", "Plain", "No name"]

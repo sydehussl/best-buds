@@ -24,6 +24,7 @@ class PlantStatus:
     plant_id: int
     nickname: str
     location: str | None
+    botanical: tuple[str, ...]  # Genus, species, subspecies.
     estimate: Estimate
     last_watered: date | None
     days_since: int | None
@@ -32,6 +33,11 @@ class PlantStatus:
     latest_on: date  # End of the plausible window.
     skipped_today: bool
     overdue: bool  # Past the end of the plausible window.
+
+    @property
+    def name_order(self):
+        """Sorts by genus, species, subspecies and then nickname. Unknown names go last."""
+        return *((not part, part) for part in self.botanical), self.nickname.lower()
 
 
 def estimate_interval(watered: list[date], base_days: int) -> Estimate:
@@ -69,8 +75,8 @@ def plant_statuses(conn: sqlite3.Connection, today: date) -> list[PlantStatus]:
             skipped_today.add(plant_id)
 
     statuses = []
-    for plant_id, nickname, location, base_days in conn.execute(
-        "SELECT id, nickname, location, water_every_days FROM plants WHERE archived_on IS NULL"
+    for plant_id, nickname, location, base_days, *names in conn.execute(
+        "SELECT id, nickname, location, water_every_days, genus, species, subspecies FROM plants WHERE archived_on IS NULL"
     ):
         history = watered.get(plant_id, [])
         estimate = estimate_interval(history, base_days)
@@ -81,6 +87,7 @@ def plant_statuses(conn: sqlite3.Connection, today: date) -> list[PlantStatus]:
                 plant_id=plant_id,
                 nickname=nickname,
                 location=location,
+                botanical=tuple((name or "").strip("'\" ").lower() for name in names),
                 estimate=estimate,
                 last_watered=last,
                 days_since=(today - last).days if last else None,
@@ -95,9 +102,10 @@ def plant_statuses(conn: sqlite3.Connection, today: date) -> list[PlantStatus]:
 
 
 def daily_queue(statuses: list[PlantStatus], today: date) -> list[PlantStatus]:
-    """Plants to check today, one location at a time, most overdue first.
+    """Plants to check today, one location at a time.
 
-    The location holding the most overdue plant comes first.
+    The location holding the most overdue plant comes first. Within a location,
+    plants are sorted by botanical name.
 
     A plant stays in the queue until it is watered. A skip hides it for that day only.
     A plant that has never been watered is always in the queue.
@@ -109,4 +117,4 @@ def daily_queue(statuses: list[PlantStatus], today: date) -> list[PlantStatus]:
 
     queue = sorted((s for s in statuses if s.check_on <= today and not s.skipped_today), key=urgency)
     places = list(dict.fromkeys(s.location for s in queue))
-    return sorted(queue, key=lambda s: places.index(s.location))
+    return sorted(queue, key=lambda s: (places.index(s.location), s.name_order))

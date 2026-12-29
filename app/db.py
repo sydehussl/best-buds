@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+from collections.abc import Iterable
 from datetime import date, datetime
 from pathlib import Path
 
@@ -91,22 +92,64 @@ def get_plants(conn: sqlite3.Connection) -> list[dict]:
     return [dict(zip(columns, row)) for row in cursor]
 
 
-def log_event(
+def log_events(
     conn: sqlite3.Connection,
     plant_id: int,
-    action: str,
+    actions: Iterable[str],
     occurred_at: datetime | date | None = None,
     note: str | None = None,
-) -> int:
-    """Append an event and return its id. Pass a plain date when the time is unknown."""
+) -> list[int]:
+    """Append one event per action, all or none, and return their ids.
+
+    Pass a plain date when the time is unknown.
+    """
     when = occurred_at or datetime.now()
     if isinstance(when, datetime):
         when = when.astimezone().replace(microsecond=0)
     with conn:
-        return conn.execute(
-            "INSERT INTO events (occurred_at, plant_id, action, note) VALUES (?, ?, ?, ?)",
-            (when.isoformat(), plant_id, action, note),
-        ).lastrowid
+        return [
+            conn.execute(
+                "INSERT INTO events (occurred_at, plant_id, action, note) VALUES (?, ?, ?, ?)",
+                (when.isoformat(), plant_id, action, note),
+            ).lastrowid
+            for action in actions
+        ]
+
+
+def log_event(conn: sqlite3.Connection, plant_id: int, action: str, *args, **kwargs) -> int:
+    """Append one event and return its id. Takes the same options as log_events."""
+    return log_events(conn, plant_id, [action], *args, **kwargs)[0]
+
+
+def find_events(
+    conn: sqlite3.Connection, search: str = "", action: str = "", location: str = "", limit: int = 200
+) -> tuple[list[sqlite3.Row], int]:
+    """Newest events that match every filter, and how many match in total.
+
+    Every word in `search` has to appear somewhere in the plant's names, its location or the note.
+    """
+    where, values = ["1"], []
+    if action:
+        where.append("action = ?")
+        values.append(action)
+    if location:
+        where.append("location = ?")
+        values.append(location)
+    for word in search.split():
+        where.append(
+            "instr(lower(concat_ws(' ', nickname, genus, species, subspecies, location, note)), lower(?)) > 0"
+        )
+        values.append(word)
+    source = (
+        "FROM (SELECT e.id, e.occurred_at, e.occurred_on, e.action, e.note, e.plant_id,"
+        " p.nickname, p.genus, p.species, p.subspecies, p.location"
+        " FROM active_events e JOIN plants p ON p.id = e.plant_id)"
+        f" WHERE {' AND '.join(where)}"
+    )
+    cursor = conn.cursor()
+    cursor.row_factory = sqlite3.Row
+    rows = cursor.execute(f"SELECT * {source} ORDER BY occurred_on DESC, id DESC LIMIT ?", [*values, limit]).fetchall()
+    return rows, conn.execute(f"SELECT count(*) {source}", values).fetchone()[0]
 
 
 def undo_event(conn: sqlite3.Connection, event_id: int) -> int:

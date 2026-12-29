@@ -1,4 +1,4 @@
-// Swipe a plant card: right to water, left for other. The buttons below it do the same.
+// Swipe a plant card: right to water, left to skip. The buttons below it do the same.
 (() => {
   const DISTANCE = 90; // Pixels before letting go counts as a swipe.
   let card = null;
@@ -13,7 +13,7 @@
 
   document.addEventListener("pointerdown", (event) => {
     const target = event.target.closest(".swipe:not(.gone)");
-    if (!target || card || !event.isPrimary || event.button !== 0) return;
+    if (!target || card?.isConnected || !event.isPrimary || event.button !== 0) return;
     card = target;
     startX = event.clientX;
     moved = 0;
@@ -30,13 +30,12 @@
   function release(event, cancelled) {
     if (!card || !event.isPrimary) return;
     const swiped = !cancelled && Math.abs(moved) >= DISTANCE;
-    const water = swiped && moved > 0;
     card.classList.add("settling");
-    if (water) card.classList.add("gone");
-    place(water ? window.innerWidth : 0);
+    if (swiped) card.classList.add("gone");
+    place(swiped ? Math.sign(moved) * window.innerWidth : 0);
     if (swiped) {
       const target = Number(card.dataset.plantId);
-      Shiny.setInputValue("clicked", { name: water ? "water" : "log", target }, { priority: "event" });
+      Shiny.setInputValue("clicked", { name: moved > 0 ? "water" : "skip", target }, { priority: "event" });
     }
     card = null;
   }

@@ -9,9 +9,9 @@ each day which plants may need water. It is a Shiny app that runs on a Raspberry
 - **Window:** the estimate, plus or minus how much those gaps vary. Until there are 3, it is plus or minus 25%.
 - **Projected date:** the last watering plus the estimate.
 - **Queue:** a plant appears when its window opens and stays until you water it. Skip hides it until tomorrow.
-- **Start watering:** goes through the queue one card at a time, grouped by location. Swipe right to water or left for other.
+- **Start watering:** goes through the queue one card at a time, grouped by location. Swipe right to water or left to skip.
 
-Everything you log is kept as an event and never edited. Undo adds a new event that cancels the old one.
+The Log tab lists every event, with search and filters. Everything you log is kept as an event and never edited. Undo adds a new event that cancels the old one.
 
 ## How updates reach the Pi
 

@@ -88,3 +88,32 @@ def test_locations_keep_one_spelling(conn):
     assert db.match_location(conn, "Bedroom") == "Bedroom"
     assert db.match_location(conn, "  ") is None
     assert db.get_locations(conn) == ["Living room"]
+
+
+def test_log_events_saves_all_or_none(conn):
+    plant = db.add_plant(conn, "Fern", 7)
+    assert len(db.log_events(conn, plant, ["water", "pest"], date(2026, 5, 1), "BTI")) == 2
+    with pytest.raises(sqlite3.IntegrityError):
+        db.log_events(conn, plant, ["water", "sing"])
+    assert conn.execute("SELECT count(*) FROM events").fetchone()[0] == 2
+
+
+def test_find_events(conn):
+    fern = db.add_plant(conn, "Fern", 7, genus="Nephrolepis", location="Kitchen")
+    cactus = db.add_plant(conn, "Spike", 20, location="Office")
+    db.log_event(conn, fern, "water", date(2026, 5, 1))
+    db.log_event(conn, cactus, "water", date(2026, 5, 3))
+    db.log_event(conn, fern, "pest", date(2026, 5, 2), "50% neem")
+    db.undo_event(conn, db.log_event(conn, fern, "repot", date(2026, 5, 4)))
+
+    def found(**filters):
+        rows, total = db.find_events(conn, **filters)
+        return [(row["nickname"], row["action"]) for row in rows], total
+
+    assert found() == ([("Spike", "water"), ("Fern", "pest"), ("Fern", "water")], 3)
+    assert found(limit=1) == ([("Spike", "water")], 3)
+    assert found(search="NEPHRO kitchen") == ([("Fern", "pest"), ("Fern", "water")], 2)
+    assert found(search="50%") == ([("Fern", "pest")], 1)
+    assert found(search="fern", action="water") == ([("Fern", "water")], 1)
+    assert found(location="Office") == ([("Spike", "water")], 1)
+    assert found(search="orchid") == ([], 0)

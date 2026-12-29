@@ -19,9 +19,9 @@ ACTIONS = {
     "repot": "Repotted",
     "fertilize": "Fertilized",
     "pest": "Treated for pests",
-    "note": "Just a note",
 }
 DONE = {**ACTIONS, "skip": "Skipped", "note": "Note"}
+LOG_PAGE = 200  # Events shown at a time in the log.
 ICON = (
     "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'>"
     "<text y='.9em' font-size='90'>🌱</text></svg>"
@@ -46,7 +46,7 @@ def short_date(day: date) -> str:
     return f"{day:%a, %b} {day.day}"
 
 
-def button(label: str, name: str, target: int | None = None, kind: str = "outline-secondary", about: str = ""):
+def button(label: str, name: str, target: int | None = None, kind: str = "outline-secondary", about: str = "", **attrs):
     """A button inside a list. All of them report through the single `clicked` input."""
     return ui.tags.button(
         label,
@@ -55,14 +55,19 @@ def button(label: str, name: str, target: int | None = None, kind: str = "outlin
         aria_label=f"{label} {about}" if about else None,
         data_click=name,
         data_target_id=target,
+        **attrs,
     )
 
 
-def botanical_name(plant: dict):
+def botanical_name(plant):
     genus, species, subspecies = plant["genus"], plant["species"], plant["subspecies"]
     parts = [genus and genus.capitalize(), species and species.lower(), subspecies]
     name = " ".join(part for part in parts if part)
-    return ui.tags.div(ui.tags.em(name), class_="botanical") if name else None
+    return ui.tags.span(ui.tags.em(name), class_="botanical") if name else None
+
+
+def panel(title: str, *content):
+    return ui.tags.section(ui.h2(title), *content, class_="panel")
 
 
 def last_watered(status: PlantStatus) -> str:
@@ -83,24 +88,13 @@ def projected(status: PlantStatus, today: date):
     return ui.div(ui.tags.strong(f"{verb} {when}"), ui.span(f" ({window})", class_="muted"), class_="projected")
 
 
-app_ui = ui.page_fixed(
+app_ui = ui.page_fluid(
     ui.head_content(
         ui.tags.meta(name="viewport", content="width=device-width, initial-scale=1"),
         ui.tags.link(rel="icon", href=ICON),
         ui.include_css(Path(__file__).parent / "style.css"),
+        ui.include_js(Path(__file__).parent / "app.js"),
         ui.include_js(Path(__file__).parent / "swipe.js"),
-        ui.tags.script(
-            """
-            document.addEventListener("click", (event) => {
-              const button = event.target.closest("[data-click]");
-              if (!button) return;
-              Shiny.setInputValue("clicked", {
-                name: button.dataset.click,
-                target: button.dataset.targetId ? Number(button.dataset.targetId) : null,
-              }, { priority: "event" });
-            });
-            """
-        ),
     ),
     ui.tags.header(
         ui.h1("Best Buds"),
@@ -108,7 +102,33 @@ app_ui = ui.page_fixed(
     ),
     ui.navset_underline(
         ui.nav_panel("Today", ui.output_ui("today_view")),
-        ui.nav_panel("Plants", ui.output_ui("plants_view")),
+        ui.nav_panel(
+            "Plants",
+            ui.div(
+                ui.tags.input(
+                    type="search",
+                    id="plant_search",
+                    class_="form-control",
+                    placeholder="Search plants",
+                    aria_label="Search plants",
+                    autocomplete="off",
+                ),
+                button("Add a plant", "add", kind="primary"),
+                class_="toolbar",
+            ),
+            ui.output_ui("plants_view"),
+        ),
+        ui.nav_panel(
+            "Log",
+            ui.div(
+                ui.input_text("log_search", None, placeholder="Search the log", width="100%"),
+                ui.input_select("log_type", None, {"": "All care", **DONE}, width="100%"),
+                ui.input_select("log_location", None, {"": "All locations"}, width="100%"),
+                class_="toolbar",
+            ),
+            ui.output_ui("log_view"),
+        ),
+        id="tab",
     ),
     ui.tags.footer(f"Version {VERSION[:7]}"),
     title="Best Buds",
@@ -127,7 +147,8 @@ def server(input: Inputs, output: Outputs, session: Session):
     # The round of cards opened by "Start watering": plant ids in order, or None when closed.
     cards: reactive.value[list[int] | None] = reactive.value(None)
     set_aside: reactive.value[frozenset[int]] = reactive.value(frozenset())  # Handled with Other.
-    last_swipe: reactive.value[tuple[int, int, str] | None] = reactive.value(None)  # Event, plant, action.
+    last_swipe: reactive.value[tuple[list[int], int] | None] = reactive.value(None)  # Events, plant.
+    log_limit = reactive.value(LOG_PAGE)
     own_changes = 0
 
     # Catches midnight passing and changes made on another device. This device's own
@@ -181,24 +202,19 @@ def server(input: Inputs, output: Outputs, session: Session):
                 button("Start watering", "start", kind="primary") if queue else None,
                 class_="heading",
             ),
-            by_location(queue, queue_row),
-            logged_today(),
-            coming_up([s for s in active if s not in queue]),
-        )
-
-    def by_location(statuses_in_order: list[PlantStatus], row):
-        groups = [(place, list(group)) for place, group in groupby(statuses_in_order, key=lambda s: s.location)]
-        if [place for place, _ in groups] == [None]:
-            return ui.tags.ul([row(status) for status in statuses_in_order], class_="rows")
-        return ui.TagList(
             [
                 ui.tags.section(
                     ui.h3(place or "No location", class_="place"),
-                    ui.tags.ul([row(status) for status in group], class_="rows"),
+                    ui.tags.ul([queue_tile(status) for status in group], class_="tiles"),
                 )
-                for place, group in groups
-            ]
+                for place, group in by_location(queue)
+            ],
+            ui.div(logged_today(), coming_up([s for s in active if s not in queue]), class_="panels"),
         )
+
+    def by_location(statuses_in_order: list[PlantStatus]):
+        """Consecutive plants in the same place, as (location, plants) pairs."""
+        return [(place, list(group)) for place, group in groupby(statuses_in_order, key=lambda s: s.location)]
 
     def card_view(queue: list[PlantStatus]):
         due = {status.plant_id: status for status in queue}
@@ -220,7 +236,7 @@ def server(input: Inputs, output: Outputs, session: Session):
         return ui.TagList(
             ui.div(
                 ui.span("Water", class_="hint hint-right", aria_hidden="true"),
-                ui.span("Other", class_="hint hint-left", aria_hidden="true"),
+                ui.span("Skip", class_="hint hint-left", aria_hidden="true"),
                 ui.div(f"{status.location or 'No location'} · {here} left here", class_="place"),
                 ui.h2(name, " ", ui.span("Overdue", class_="overdue") if status.overdue else None),
                 botanical_name(plant),
@@ -231,12 +247,10 @@ def server(input: Inputs, output: Outputs, session: Session):
                 data_plant_id=status.plant_id,
             ),
             ui.div(
-                button("Other", "log", status.plant_id, about=name),
-                button("Skip", "skip", status.plant_id, about=name),
-                button("Water", "water", status.plant_id, "primary", name),
+                *care_buttons(status),
                 class_="actions",
             ),
-            ui.p("Swipe right to water, left for other. ", following, class_="muted help"),
+            ui.p("Swipe right to water, left to skip. ", following, class_="muted help"),
         )
 
     def all_done():
@@ -250,28 +264,33 @@ def server(input: Inputs, output: Outputs, session: Session):
     def last_done():
         if last_swipe() is None:
             return None
-        event_id, plant_id, action = last_swipe()
-        text = f"{plants()[plant_id]['nickname']} · {DONE[action]}"
-        return ui.tags.ul(
-            ui.tags.li(ui.span(text), button("Undo", "undo", event_id, about=text)), class_="rows compact"
+        event_ids, plant_id = last_swipe()
+        marks = ",".join("?" * len(event_ids))
+        done = conn.execute(f"SELECT action FROM active_events WHERE id IN ({marks}) ORDER BY id", event_ids)
+        what = ", ".join(DONE[action] for (action,) in done)
+        if not what:
+            return None
+        text = f"{plants()[plant_id]['nickname']} · {what}"
+        return ui.tags.ul(ui.tags.li(ui.span(text), button("Undo", "undo_last", about=text)), class_="rows")
+
+    def care_buttons(status: PlantStatus):
+        """In the same order as the swipes: left to skip, right to water."""
+        name = status.nickname
+        return (
+            button("Skip", "skip", status.plant_id, about=name),
+            button("Other", "log", status.plant_id, about=name),
+            button("Water", "water", status.plant_id, "primary", name),
         )
 
-    def queue_row(status: PlantStatus):
-        badge = ui.span("Overdue", class_="overdue") if status.overdue else None
-        name = status.nickname
+    def queue_tile(status: PlantStatus):
         return ui.tags.li(
             ui.div(
-                ui.h3(name, " ", badge),
+                ui.h4(status.nickname, " ", ui.span("Overdue", class_="overdue") if status.overdue else None),
                 botanical_name(plants()[status.plant_id]),
                 ui.div(last_watered(status)),
                 projected(status, today()),
             ),
-            ui.div(
-                button("Water", "water", status.plant_id, "primary", name),
-                button("Skip", "skip", status.plant_id, about=name),
-                button("Other", "log", status.plant_id, about=name),
-                class_="actions",
-            ),
+            ui.div(*care_buttons(status), class_="actions"),
         )
 
     def logged_today():
@@ -281,8 +300,8 @@ def server(input: Inputs, output: Outputs, session: Session):
         ).fetchall()
         if not rows:
             return None
-        return ui.tags.section(
-            ui.h2("Done today"),
+        return panel(
+            "Done today",
             ui.tags.ul(
                 [
                     ui.tags.li(
@@ -295,22 +314,19 @@ def server(input: Inputs, output: Outputs, session: Session):
                     )
                     for event_id, plant_id, action, note in rows
                 ],
-                class_="rows compact",
+                class_="rows scroll",
             ),
         )
 
     def coming_up(waiting: list[PlantStatus]):
-        later = sorted((s for s in waiting if s.check_on > today()), key=lambda s: (s.due_on, s.nickname.lower()))
+        later = sorted((s for s in waiting if s.check_on > today()), key=lambda s: (s.due_on, s.name_order))
         if not later:
             return None
-        return ui.tags.section(
-            ui.h2("Coming up"),
+        return panel(
+            "Coming up",
             ui.tags.ul(
-                [
-                    ui.tags.li(ui.tags.strong(s.nickname), projected(s, today()))
-                    for s in later[:5]
-                ],
-                class_="rows compact upcoming",
+                [ui.tags.li(ui.tags.strong(s.nickname), projected(s, today()), class_="stacked") for s in later],
+                class_="rows scroll",
             ),
         )
 
@@ -318,17 +334,20 @@ def server(input: Inputs, output: Outputs, session: Session):
     def plants_view():
         archived = [plant for plant in plants().values() if plant["archived_on"]]
         active = sorted(
-            statuses(), key=lambda s: (s.location is None, (s.location or "").lower(), s.nickname.lower())
+            statuses(), key=lambda s: (s.location is None, (s.location or "").lower(), s.name_order)
         )
+        history: dict[int, list] = {}
+        for plant_id, *event in conn.execute(
+            "SELECT plant_id, occurred_on, action, note FROM ("
+            " SELECT *, row_number() OVER (PARTITION BY plant_id ORDER BY occurred_on DESC, id DESC) AS place"
+            " FROM active_events) WHERE place <= 5 ORDER BY place"
+        ):
+            history.setdefault(plant_id, []).append(event)
         return ui.TagList(
-            ui.div(
-                ui.h2(f"{len(active)} plant{'' if len(active) == 1 else 's'}"),
-                button("Add a plant", "add", kind="primary"),
-                class_="heading",
-            ),
-            by_location(active, plant_row),
-            ui.tags.section(
-                ui.h2("Archived"),
+            ui.p("No plants match.", class_="muted no-match", hidden=True),
+            [location_table(place, group, history) for place, group in by_location(active)],
+            ui.tags.details(
+                ui.tags.summary("Archived", ui.span(str(len(archived)), class_="count")),
                 ui.tags.ul(
                     [
                         ui.tags.li(
@@ -337,27 +356,162 @@ def server(input: Inputs, output: Outputs, session: Session):
                         )
                         for plant in archived
                     ],
-                    class_="rows compact",
+                    class_="rows",
                 ),
+                class_="location",
+                data_key="archived",
             )
             if archived
             else None,
         )
 
-    def plant_row(status: PlantStatus):
+    def location_table(place: str | None, group: list[PlantStatus], history: dict[int, list]):
+        due = sum(s.check_on <= today() and not s.skipped_today for s in group)
+        return ui.tags.details(
+            ui.tags.summary(
+                place or "No location",
+                ui.span(str(len(group)), class_="count"),
+                ui.span(f"{due} to check", class_="muted") if due else None,
+            ),
+            ui.tags.table(
+                ui.tags.thead(
+                    ui.tags.tr(
+                        ui.tags.th("Plant", scope="col"),
+                        ui.tags.th("Botanical name", scope="col", class_="wide"),
+                        ui.tags.th("Last watered", scope="col", class_="wide"),
+                        ui.tags.th("Next", scope="col"),
+                    )
+                ),
+                [plant_rows(status, history.get(status.plant_id, [])) for status in group],
+                class_="plants",
+            ),
+            class_="location",
+            data_key=f"place-{place or ''}",
+        )
+
+    def plant_rows(status: PlantStatus, events: list):
+        plant = plants()[status.plant_id]
         name = status.nickname
-        return ui.tags.li(
-            ui.div(
-                ui.h3(name),
-                botanical_name(plants()[status.plant_id]),
-                ui.div(last_watered(status)),
-                projected(status, today()),
+        detail_id = f"plant-{status.plant_id}"
+        searchable = (name, plant["genus"], plant["species"], plant["subspecies"], plant["location"], plant["notes"])
+        facts = {
+            "Light (DLI)": plant["light_dli"],
+            "Fertilize every": days(plant["fertilize_every_days"]) if plant["fertilize_every_days"] else None,
+            "Notes": plant["notes"],
+        }
+        return ui.tags.tbody(
+            ui.tags.tr(
+                ui.tags.td(
+                    ui.tags.button(
+                        name, type="button", class_="expand", aria_expanded="false", aria_controls=detail_id
+                    ),
+                    ui.div(botanical_name(plant), class_="narrow"),
+                ),
+                ui.tags.td(botanical_name(plant), class_="wide"),
+                ui.tags.td(last_watered(status), class_="wide"),
+                ui.tags.td(
+                    "Overdue" if status.overdue else short_date(status.due_on) if status.last_watered else "Check",
+                    class_="late" if status.overdue else None,
+                ),
+                class_="summary-row",
             ),
-            ui.div(
-                button("Log care", "log", status.plant_id, about=name),
-                button("Edit", "edit", status.plant_id, about=name),
-                class_="actions",
+            ui.tags.tr(
+                ui.tags.td(
+                    ui.div(
+                        ui.div(
+                            ui.div(last_watered(status)),
+                            projected(status, today()),
+                            [ui.div(ui.span(f"{label}: ", class_="muted"), str(v)) for label, v in facts.items() if v is not None],
+                            ui.div(
+                                button("Log care", "log", status.plant_id, about=name),
+                                button("Edit", "edit", status.plant_id, about=name),
+                                class_="actions",
+                            ),
+                        ),
+                        ui.div(
+                            ui.div("Recent care", class_="muted"),
+                            ui.tags.ul(
+                                [
+                                    ui.tags.li(
+                                        f"{short_date(date.fromisoformat(day))} · {DONE[action]}",
+                                        f" ({note})" if note else None,
+                                    )
+                                    for day, action, note in events
+                                ]
+                            ),
+                        )
+                        if events
+                        else None,
+                        class_="details",
+                    ),
+                    colspan="4",
+                ),
+                id=detail_id,
+                hidden=True,
             ),
+            data_key=detail_id,
+            data_search=" ".join(part for part in searchable if part).lower(),
+        )
+
+    @reactive.effect
+    def fill_locations():
+        plants()
+        with reactive.isolate():
+            chosen = input.log_location()
+        places = db.get_locations(conn)
+        ui.update_select(
+            "log_location",
+            choices={"": "All locations", **{place: place for place in places}},
+            selected=chosen if chosen in places else "",
+        )
+
+    @reactive.effect
+    @reactive.event(input.log_search, input.log_type, input.log_location)
+    def first_page():
+        log_limit.set(LOG_PAGE)
+
+    @render.ui
+    def log_view():
+        plants()
+        rows, total = db.find_events(
+            conn, input.log_search(), input.log_type(), input.log_location(), limit=log_limit()
+        )
+        if not rows:
+            return ui.p("Nothing in the log matches.", class_="muted")
+        return ui.TagList(
+            ui.p(f"{total} event{'' if total == 1 else 's'}, newest first", class_="muted"),
+            ui.div(
+                ui.tags.table(
+                    ui.tags.thead(
+                        ui.tags.tr(
+                            ui.tags.th("Date", scope="col"),
+                            ui.tags.th("Plant", scope="col"),
+                            ui.tags.th("Care", scope="col"),
+                            ui.tags.th("Location", scope="col", class_="wide"),
+                            ui.tags.th("Note", scope="col", class_="wide"),
+                            ui.tags.th(ui.span("Undo", class_="visually-hidden"), scope="col"),
+                        )
+                    ),
+                    ui.tags.tbody([log_row(row) for row in rows]),
+                ),
+                class_="log",
+                tabindex="0",
+                role="region",
+                aria_label="Care log",
+            ),
+            button(f"Show older ({total - len(rows)} more)", "more") if total > len(rows) else None,
+        )
+
+    def log_row(row):
+        day = date.fromisoformat(row["occurred_on"])
+        about = f"{DONE[row['action']]} {row['nickname']} {day:%b} {day.day}"
+        return ui.tags.tr(
+            ui.tags.td(f"{day:%b} {day.day}", ui.span(f", {day.year}", class_="wide-inline"), class_="date"),
+            ui.tags.td(ui.tags.strong(row["nickname"]), ui.div(botanical_name(row), class_="wide")),
+            ui.tags.td(DONE[row["action"]], ui.div(row["note"], class_="muted narrow") if row["note"] else None),
+            ui.tags.td(row["location"], class_="wide"),
+            ui.tags.td(row["note"], class_="wide"),
+            ui.tags.td(button("Undo", "undo", row["id"], "link", about, data_confirm=f"Undo this? {about}")),
         )
 
     @reactive.effect
@@ -373,21 +527,26 @@ def server(input: Inputs, output: Outputs, session: Session):
             last_swipe.set(None)
         elif name == "stop":
             cards.set(None)
-        elif name == "undo":
-            try:
-                db.undo_event(conn, target)
-            except ValueError:
-                pass  # Already undone, for example on another device.
-            if last_swipe() and last_swipe()[0] == target:
+        elif name == "more":
+            log_limit.set(log_limit() + LOG_PAGE)
+        elif name in ("undo", "undo_last"):
+            event_ids = [target] if name == "undo" else last_swipe()[0] if last_swipe() else []
+            for event_id in event_ids:
+                try:
+                    db.undo_event(conn, event_id)
+                except ValueError:
+                    pass  # Already undone, for example on another device.
+            if last_swipe() and set(event_ids) & set(last_swipe()[0]):
                 set_aside.set(set_aside() - {last_swipe()[1]})
-                last_swipe.set(None)
+                if name == "undo_last":
+                    last_swipe.set(None)
             refresh()
         elif target not in plants():
             return
         elif name in ("water", "skip"):
             # A double tap arrives after the plant has already left the queue.
             if any(s.plant_id == target for s in daily_queue(plant_statuses(conn, date.today()), date.today())):
-                last_swipe.set((db.log_event(conn, target, name), target, name))
+                last_swipe.set(([db.log_event(conn, target, name)], target))
             refresh()
         elif name == "log":
             show_log_form(target)
@@ -401,9 +560,9 @@ def server(input: Inputs, output: Outputs, session: Session):
         logging.set(plant_id)
         ui.modal_show(
             ui.modal(
-                ui.input_radio_buttons("log_action", "What did you do?", ACTIONS, selected="repot"),
+                ui.input_checkbox_group("log_actions", "What did you do? Pick all that apply.", ACTIONS),
                 ui.input_date("log_date", "When?", value=date.today(), max=date.today()),
-                ui.input_text_area("log_note", "Note (optional)", rows=2),
+                ui.input_text_area("log_note", "Note", rows=2),
                 title=plants()[plant_id]["nickname"],
                 footer=(ui.modal_button("Cancel"), ui.input_action_button("log_save", "Save", class_="btn-primary")),
                 easy_close=True,
@@ -417,17 +576,19 @@ def server(input: Inputs, output: Outputs, session: Session):
         plant_id = req(logging())
         when, note = input.log_date(), input.log_note().strip()
         if when is None or when > date.today():
-            ui.notification_show("Pick today or an earlier date.", type="error")
+            ui.notification_show("Pick today or an earlier date.", type="error", duration=3)
             return
-        if input.log_action() == "note" and not note:
-            ui.notification_show("Write something in the note first.", type="error")
+        # A note with nothing ticked is an event of its own.
+        actions = input.log_actions() or (["note"] if note else [])
+        if not actions:
+            ui.notification_show("Tick what you did, or write a note.", type="error", duration=3)
             return
         logging.set(None)  # So a double tap saves once.
         moment = datetime.now() if when == date.today() else when
-        event_id = db.log_event(conn, plant_id, input.log_action(), moment, note or None)
+        event_ids = db.log_events(conn, plant_id, actions, moment, note or None)
         if cards() is not None:
             set_aside.set(set_aside() | {plant_id})
-            last_swipe.set((event_id, plant_id, input.log_action()))
+            last_swipe.set((event_ids, plant_id))
         ui.modal_remove()
         refresh()
 
@@ -495,7 +656,7 @@ def server(input: Inputs, output: Outputs, session: Session):
         elif light is not None and light < 0:
             error = "Light can't be negative."
         if error:
-            ui.notification_show(error, type="error")
+            ui.notification_show(error, type="error", duration=3)
             return
 
         details = {
@@ -513,7 +674,7 @@ def server(input: Inputs, output: Outputs, session: Session):
             else:
                 db.update_plant(conn, editing(), nickname, int(water), **details)
         except sqlite3.IntegrityError:
-            ui.notification_show(f"You already have a plant called {nickname}. Check the archive too.", type="error")
+            ui.notification_show(f"You already have a plant called {nickname}. Check the archive too.", type="error", duration=3)
             return
         ui.modal_remove()
         refresh()
